@@ -1,12 +1,12 @@
 # UDP-SI
 
-`Pure network-based UDP packet interceptor and modifier. It operates entirely at the network layer without touching process memory.
+Pure network-based UDP packet interceptor and modifier. It operates entirely at the network layer without touching process memory.
 
 > **Note:** This only works for some weapons. I don't have time to upgrade it—feel free to do it yourself. If I have time, I will.
 
 ## Credits
 
-- **Insane** — my friend who developed this with me.`
+- **Insane** — my friend ( dc - cool.insane ) who developed this with me.` 
 
 ## Architecture
 
