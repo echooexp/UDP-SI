@@ -6,7 +6,7 @@ Pure network-based UDP packet interceptor and modifier. It operates entirely at 
 
 ## Credits
 
-- **Insane** — my friend ( dc - cool.insane ) who developed this with me.` 
+- **Insane** — my friend ( dc - cool.insane ) who developed this with me.
 
 ## Architecture
 
