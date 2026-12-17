@@ -12,10 +12,14 @@ Pure network-based UDP packet interceptor and modifier. It operates entirely at 
 
 - **Insane** — my friend ( dc - cool.insane ) who developed this with me.
 
+## Runtime Files
+
+- `WinDivert.dll` and `WinDivert64.sys` are now included in the repository root. Keep both files in the same folder as `UDP-SI.exe` and run as Administrator.
+
 ## Architecture
 
 - **`main.cpp` & `ui/`**: DirectX 11 + Dear ImGui interface and shared state (`shared.h`).
-- **`windivert/`**: Kernel-level TCP/UDP packet capture and re-injection.
+- **`windivert/`**: Kernel-level TCP/UDP packet capture and re-injection (`WinDivert.dll` and `WinDivert64.sys` are included in the repository root and must remain alongside `UDP-SI.exe`; run as Administrator).
 - **`protocol/`**: Session key extraction from TCP streams, TEA-CBC + XOR/permutation crypto, LEB128 encoding, and weapon/collider packet generation.
 - **`tunnel/`**: In-flight UDP packet decryption, modification, re-encryption, and IP/UDP checksum recalculation.
 
