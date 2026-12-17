@@ -10,7 +10,7 @@ extern "C" {
 
 #define MAX_CANDIDATE_KEYS          16
 #define TCP_STREAM_BUF_SIZE         65536
-#define MATCH_INACTIVITY_TIMEOUT_MS 3000
+#define MATCH_INACTIVITY_TIMEOUT_MS 30000
 
 typedef struct {
     char     key_hex[33];
@@ -57,6 +57,7 @@ typedef struct {
     uint32_t flags;
     uint32_t payload_len;
     uint8_t crc;
+    uint8_t send_option;
     int candidate_idx;
 } udp_packet_info_t;
 
@@ -69,6 +70,8 @@ int session_tracker_set_auth_key(session_context_t *ctx, const char *key_hex, co
                                  const char *endpoint, uint32_t server_ip, uint16_t server_port);
 void session_tracker_notify_match_transition(session_context_t *ctx, uint32_t server_ip, uint16_t server_port);
 int session_tracker_feed_tcp(session_context_t *ctx, const uint8_t *data, size_t len);
+int session_tracker_decode_subpacket(const uint8_t *data, size_t len, uint8_t mask, const int perm[5],
+                                     int is_first_in_datagram, udp_packet_info_t *out_info);
 int session_tracker_inspect_udp_endpoint(session_context_t *ctx, const uint8_t *data, size_t len,
                                         uint32_t server_ip, uint16_t server_port,
                                         udp_packet_info_t *out_info);

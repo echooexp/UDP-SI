@@ -4,6 +4,8 @@
 #define _WINSOCK_DEPRECATED_NO_WARNINGS
 #include <winsock2.h>
 #include "appui.h"
+#include "../protocol/collidertables.h"
+#include "../protocol/configgenerator.h"
 #include "imgui/imgui.h"
 #include <stdio.h>
 #include <string.h>
@@ -73,9 +75,41 @@ void app_ui_render(app_state_t *state) {
     ImGui::Begin("UDP-SI", nullptr, flags);
 
     ImGui::TextColored(ImVec4(0.00f, 0.75f, 1.00f, 1.00f), "UDP-SI");
+    ImGui::SameLine();
+    if (state->wd_status.has_error) {
+        ImGui::TextColored(ImVec4(1.00f, 0.35f, 0.35f, 1.00f), "[Error]");
+    } else if (state->session.has_valid_key) {
+        ImGui::TextColored(ImVec4(0.25f, 0.90f, 0.50f, 1.00f), "[Key Ready]");
+    } else {
+        ImGui::TextColored(ImVec4(0.70f, 0.75f, 0.80f, 1.00f), "[Waiting Key]");
+    }
     ImGui::Separator();
     ImGui::Spacing();
 
+    bool is_on = state->enabled;
+    if (is_on) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.55f, 0.32f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.68f, 0.40f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.10f, 0.45f, 0.25f, 1.00f));
+        if (ImGui::Button("Turn OFF  (Active)", ImVec2(-1.0f, 30.0f))) {
+            state->enabled = false;
+            if (state->shm) state->shm->enabled = 0;
+        }
+        ImGui::PopStyleColor(3);
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.18f, 0.18f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.68f, 0.24f, 0.24f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.45f, 0.14f, 0.14f, 1.00f));
+        if (ImGui::Button("Turn ON   (Disabled)", ImVec2(-1.0f, 30.0f))) {
+            state->enabled = true;
+            if (state->shm) state->shm->enabled = 1;
+        }
+        ImGui::PopStyleColor(3);
+    }
+
+    ImGui::Spacing();
+
+    ImGui::PushItemWidth(-120.0f);
     int val = state->spread_pct;
     if (ImGui::SliderInt("Targeting Spread", &val, 70, 96, "%d%%")) {
         state->spread_pct = val;
@@ -90,6 +124,16 @@ void app_ui_render(app_state_t *state) {
             state->shm->target_spread_pct = (uint32_t)val;
             state->shm->target_region = state->target_region;
         }
+    }
+    ImGui::PopItemWidth();
+
+    if (state->wd_status.has_error) {
+        ImGui::TextColored(ImVec4(1.00f, 0.40f, 0.40f, 1.00f), "%s", state->wd_status.error_msg);
+    } else {
+        ImGui::TextDisabled("Packets: %llu recv | %llu mod | %d guns",
+                            (unsigned long long)state->wd_status.pkt_recv,
+                            (unsigned long long)state->wd_status.pkt_modified,
+                            config_generator_injectable_count());
     }
 
     ImGui::End();

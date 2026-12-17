@@ -25,6 +25,7 @@ typedef struct {
 typedef struct {
     int target_region;
     volatile int spread_pct;
+    volatile bool enabled;
 
     session_context_t session;
     windivert_status_t wd_status;

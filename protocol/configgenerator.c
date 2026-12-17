@@ -7,16 +7,16 @@
 #include <string.h>
 #include <stdlib.h>
 
-size_t config_generator_generate(int mode, int weapon_index, int spread_pct, int col_count,
-                                 uint8_t *out_buffer, size_t max_buffer) {
+size_t config_generator_generate_ex(int mode, int weapon_index, int spread_pct, int col_count,
+                                    int restore_default, uint8_t *out_buffer, size_t max_buffer) {
     if (!out_buffer || max_buffer < 4096 || col_count <= 0) return 0;
 
     int g = (spread_pct >= 100) ? 96 : (spread_pct < 0 ? 0 : spread_pct);
 
     if (mode == 0) {
-        if (weapon_index < 0 || weapon_index >= 17 || col_count != 137) return 0;
+        if (weapon_index < 0 || weapon_index >= OB56_PRIMARY_COUNT || col_count != OB56_WEAPON_COLS) return 0;
     } else if (mode == 1) {
-        if (weapon_index < 0 || weapon_index >= 645 || (col_count != 137 && col_count != 138)) return 0;
+        if (weapon_index < 0 || weapon_index >= OB56_SECONDARY_COUNT || col_count != OB56_WEAPON_COLS) return 0;
     } else {
         return 0;
     }
@@ -27,7 +27,7 @@ size_t config_generator_generate(int mode, int weapon_index, int spread_pct, int
 
     size_t pos = 0;
 
-    pos += leb128_write_u32(out_buffer + pos, (uint32_t)mode);
+    pos += leb128_write_u32(out_buffer + pos, 0);
     out_buffer[pos++] = 0;
     out_buffer[pos++] = 2;
     pos += leb128_write_u32(out_buffer + pos, (uint32_t)(col_count * 2));
@@ -36,15 +36,15 @@ size_t config_generator_generate(int mode, int weapon_index, int spread_pct, int
         const char *val = "";
         size_t len = 0;
 
-        if (col == 50) {
+        if (col == OB56_ABSORB_HEIGHT_COL && !restore_default) {
             val = spread_str;
             len = spread_len;
         } else {
             uint32_t offset;
             if (mode == 0) {
-                offset = ac_primary[weapon_index * 137 + col];
+                offset = ac_primary[weapon_index * OB56_WEAPON_COLS + col];
             } else {
-                offset = ac_secondary[weapon_index * 138 + col];
+                offset = ac_secondary[weapon_index * OB56_WEAPON_COLS + col];
             }
             if (offset < sizeof(ac_pool)) {
                 val = (const char *)&ac_pool[offset];
@@ -66,19 +66,26 @@ size_t config_generator_generate(int mode, int weapon_index, int spread_pct, int
     return pos;
 }
 
-size_t config_generator_build_packet(int profile_idx, int spread_pct, uint8_t lead_byte,
-                                     const uint32_t tea_key[4], uint8_t xor_mask,
-                                     const int perm[5], uint8_t *out_packet, size_t max_packet) {
+size_t config_generator_generate(int mode, int weapon_index, int spread_pct, int col_count,
+                                 uint8_t *out_buffer, size_t max_buffer) {
+    return config_generator_generate_ex(mode, weapon_index, spread_pct, col_count, 0, out_buffer, max_buffer);
+}
+
+size_t config_generator_build_packet_ex(int profile_idx, int spread_pct, uint8_t lead_byte,
+                                        int restore_default, const uint32_t tea_key[4],
+                                        uint8_t xor_mask, const int perm[5],
+                                        uint8_t *out_packet, size_t max_packet) {
     if (profile_idx < 0 || profile_idx >= TOTAL_WEAPON_PROFILES || !out_packet || max_packet < 4096) {
         return 0;
     }
 
-    int mode = (profile_idx < 17) ? 0 : 1;
-    int weapon_index = (profile_idx < 17) ? profile_idx : (profile_idx - 17);
-    int col_count = 137;
+    int mode = (profile_idx < OB56_PRIMARY_COUNT) ? 0 : 1;
+    int weapon_index = (profile_idx < OB56_PRIMARY_COUNT) ? profile_idx : (profile_idx - OB56_PRIMARY_COUNT);
+    int col_count = OB56_WEAPON_COLS;
 
     uint8_t plain[4096];
-    size_t plain_len = config_generator_generate(mode, weapon_index, spread_pct, col_count, plain, sizeof(plain));
+    size_t plain_len = config_generator_generate_ex(mode, weapon_index, spread_pct, col_count,
+                                                    restore_default, plain, sizeof(plain));
     if (plain_len == 0) return 0;
 
     uint8_t enc_payload[4096];
@@ -126,4 +133,28 @@ size_t config_generator_build_packet(int profile_idx, int spread_pct, uint8_t le
     out_packet[1] = session_tracker_calc_crc(out_packet, total_packet_len);
 
     return total_packet_len;
+}
+
+int config_generator_should_inject(int profile_idx) {
+    if (profile_idx < 0 || profile_idx >= TOTAL_WEAPON_PROFILES) return 0;
+    return 1;
+}
+
+int config_generator_injectable_count(void) {
+    static int cached_count = -1;
+    if (cached_count < 0) {
+        int count = 0;
+        for (int i = 0; i < TOTAL_WEAPON_PROFILES; i++) {
+            if (config_generator_should_inject(i)) count++;
+        }
+        cached_count = count;
+    }
+    return cached_count;
+}
+
+size_t config_generator_build_packet(int profile_idx, int spread_pct, uint8_t lead_byte,
+                                     const uint32_t tea_key[4], uint8_t xor_mask,
+                                     const int perm[5], uint8_t *out_packet, size_t max_packet) {
+    return config_generator_build_packet_ex(profile_idx, spread_pct, lead_byte, 0,
+                                            tea_key, xor_mask, perm, out_packet, max_packet);
 }

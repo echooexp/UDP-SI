@@ -36,6 +36,7 @@ typedef struct {
 
     uint32_t log_write_idx;
     char latest_log[256];
+    uint32_t enabled;
 } insane_shared_mem_t;
 #pragma pack(pop)
 

@@ -61,6 +61,7 @@ static unsigned __stdcall LogSyncThread(void *param)
             state->shm->tcp_packets        = ws->pkt_tcp;
             state->shm->udp_game_packets   = ws->pkt_game;
             state->shm->modified_weapons   = ws->pkt_modified;
+            state->shm->enabled            = state->enabled ? 1U : 0U;
         }
 
         Sleep(50);
@@ -91,7 +92,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         0, wc.lpszClassName,
         L"UDP-SI",
         WS_OVERLAPPEDWINDOW,
-        100, 100, 380, 120,
+        100, 100, 420, 190,
         nullptr, nullptr, wc.hInstance, nullptr);
 
     if (!CreateDeviceD3D(hwnd)) {
@@ -112,6 +113,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     g_wd_thread = windivert_engine_start(
         &g_app_state.session,
         &g_app_state.spread_pct,
+        &g_app_state.enabled,
         &g_app_state.wd_status,
         &g_app_state.should_exit
     );
@@ -145,7 +147,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     g_app_state.should_exit = true;
 
-    windivert_engine_stop(g_wd_thread, 3000);
+    windivert_engine_stop(g_wd_thread, 5000);
     g_wd_thread = nullptr;
 
     if (log_thread) {

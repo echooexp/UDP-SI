@@ -30,6 +30,7 @@ typedef struct {
 HANDLE windivert_engine_start(
     session_context_t    *ctx,
     volatile int         *spread_pct,
+    volatile bool        *enabled,
     windivert_status_t   *status,
     volatile bool        *should_exit
 );

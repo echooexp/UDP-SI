@@ -1,10 +1,110 @@
 #include "packetdispatcher.h"
 #include "checksum.h"
 #include "../protocol/teacbc.h"
+#include "../protocol/xorcrypt.h"
 #include "../protocol/configeditor.h"
 #include "../protocol/leb128.h"
 #include <string.h>
 #include <stdlib.h>
+
+static int rebuild_subpacket_849(const session_context_t *ctx, int target_spread_pct,
+                                 const uint8_t *sub_pkt, const udp_packet_info_t *info,
+                                 uint8_t *out_sub, size_t max_out, size_t *out_sub_len,
+                                 dispatcher_stats_t *stats) {
+    if (info->packet_cmd != 849) return 0;
+    if ((info->flags & 2) != 0) return 0;
+
+    size_t game_hdr_len = (size_t)info->header_len;
+    size_t enc_len = (size_t)info->payload_len;
+    const uint8_t *enc_payload = sub_pkt + game_hdr_len;
+
+    uint8_t plaintext[8192];
+    size_t plain_len = 0;
+    uint32_t xor_nonce = 0;
+    int dec_res = 0;
+
+    if ((info->flags & 16) != 0) {
+        uint8_t key_bytes[16];
+        xor_crypt_tea_to_bytes(ctx->tea_key, key_bytes);
+        dec_res = xor_crypt_decrypt(enc_payload, enc_len, key_bytes,
+                                    (uint16_t)info->packet_cmd, plaintext, &plain_len, &xor_nonce);
+    } else if ((info->flags & 1) != 0) {
+        dec_res = tea_cbc_decrypt_packet(enc_payload, enc_len, ctx->tea_key, plaintext, &plain_len);
+    } else {
+        if (enc_len > sizeof(plaintext)) return 0;
+        memcpy(plaintext, enc_payload, enc_len);
+        plain_len = enc_len;
+        dec_res = 0;
+    }
+
+    if (dec_res != 0) {
+        if (stats) stats->errors++;
+        return 0;
+    }
+
+    uint8_t edited_plain[8192];
+    size_t edited_len = 0;
+    config_editor_stats_t ed_stats = {0};
+
+    int edit_res = config_editor_edit(plaintext, plain_len, target_spread_pct,
+                                      edited_plain, sizeof(edited_plain), &edited_len, &ed_stats);
+    if (edit_res != 0 || ed_stats.modified_count == 0) {
+        return 0;
+    }
+
+    uint8_t new_enc_payload[8200];
+    size_t new_enc_len = 0;
+
+    if ((info->flags & 16) != 0) {
+        uint8_t key_bytes[16];
+        xor_crypt_tea_to_bytes(ctx->tea_key, key_bytes);
+        if (xor_crypt_encrypt(edited_plain, edited_len, key_bytes,
+                              (uint16_t)info->packet_cmd, xor_nonce,
+                              new_enc_payload, &new_enc_len) != 0) {
+            if (stats) stats->errors++;
+            return 0;
+        }
+    } else if ((info->flags & 1) != 0) {
+        if (tea_cbc_encrypt_packet(edited_plain, edited_len, ctx->tea_key,
+                                   new_enc_payload, &new_enc_len) != 0) {
+            if (stats) stats->errors++;
+            return 0;
+        }
+    } else {
+        if (edited_len > sizeof(new_enc_payload)) return 0;
+        memcpy(new_enc_payload, edited_plain, edited_len);
+        new_enc_len = edited_len;
+    }
+
+    size_t total_sub_len = game_hdr_len + new_enc_len;
+    if (total_sub_len > max_out) return 0;
+
+    memcpy(out_sub, sub_pkt, game_hdr_len);
+
+    uint8_t mask = ctx->xor_mask;
+    const int *perm = ctx->permutation;
+    int base_hdr_len = info->is_extended ? 10 : 8;
+
+    size_t in_pos = 2;
+    for (int i = 0; i < 5; i++) {
+        int idx = perm[i];
+        if (base_hdr_len == 8 && idx == 2) continue;
+
+        if (idx == 4) {
+            uint16_t encoded_len = (uint16_t)new_enc_len;
+            out_sub[in_pos] = (uint8_t)((encoded_len & 0xFF) ^ mask);
+            out_sub[in_pos + 1] = (uint8_t)(((encoded_len >> 8) & 0xFF) ^ mask);
+            break;
+        }
+
+        in_pos++;
+        if (idx != 0 && idx != 3) in_pos++;
+    }
+
+    memcpy(out_sub + game_hdr_len, new_enc_payload, new_enc_len);
+    *out_sub_len = total_sub_len;
+    return 1;
+}
 
 int packet_dispatcher_process(session_context_t *ctx, int target_spread_pct,
                               uint8_t *packet_buf, size_t packet_len,
@@ -80,86 +180,67 @@ int packet_dispatcher_process(session_context_t *ctx, int target_spread_pct,
 
         if (stats) stats->game_packets++;
 
-        if (info.packet_cmd == 849) {
-            uint8_t *game_hdr = udp_payload;
-            size_t game_hdr_len = (size_t)info.header_len;
-            uint8_t *enc_payload = udp_payload + game_hdr_len;
-            size_t enc_len = (size_t)info.payload_len;
+        int is_bundle = (info.flags & 8) != 0;
+        uint8_t rebuilt_udp[16384];
+        size_t rebuilt_len = 0;
+        int any_modified = 0;
 
-            if (game_hdr_len + enc_len > udp_payload_len) return 0;
+        size_t offset = 0;
+        int sub_idx = 0;
+        udp_packet_info_t sub_info = info;
 
-            uint8_t plaintext[4096];
-            size_t plain_len = 0;
-            int dec_res = 0;
-
-            if ((info.flags & 1) != 0) {
-                dec_res = tea_cbc_decrypt_packet(enc_payload, enc_len, ctx->tea_key, plaintext, &plain_len);
-            } else {
-                if (enc_len > sizeof(plaintext)) return 0;
-                memcpy(plaintext, enc_payload, enc_len);
-                plain_len = enc_len;
-                dec_res = 0;
-            }
-
-            if (dec_res != 0) {
-                if (stats) stats->errors++;
-                return 0;
-            }
-
-            uint8_t edited_plain[8192];
-            size_t edited_len = 0;
-            config_editor_stats_t ed_stats = {0};
-
-            int edit_res = config_editor_edit(plaintext, plain_len, target_spread_pct,
-                                              edited_plain, sizeof(edited_plain), &edited_len, &ed_stats);
-            if (edit_res != 0 || ed_stats.modified_count == 0) {
-                return 0;
-            }
-
-            uint8_t new_enc_payload[8192];
-            size_t new_enc_len = 0;
-
-            if ((info.flags & 1) != 0) {
-                int enc_res = tea_cbc_encrypt_packet(edited_plain, edited_len, ctx->tea_key,
-                                                     new_enc_payload, &new_enc_len);
-                if (enc_res != 0) {
-                    if (stats) stats->errors++;
-                    return 0;
-                }
-            } else {
-                memcpy(new_enc_payload, edited_plain, edited_len);
-                new_enc_len = edited_len;
-            }
-
-            size_t new_udp_payload_len = game_hdr_len + new_enc_len;
-            size_t new_packet_len = ip_hdr_len + 8 + new_udp_payload_len;
-            if (new_packet_len > max_buf_len) return 0;
-
-            uint8_t mask = ctx->xor_mask;
-            const int *perm = ctx->permutation;
-            int base_hdr_len = info.is_extended ? 10 : 8;
-
-            size_t in_pos = 2;
-            for (int i = 0; i < 5; i++) {
-                int idx = perm[i];
-                if (base_hdr_len == 8 && idx == 2) continue;
-
-                if (idx == 4) {
-                    uint16_t encoded_len = (uint16_t)new_enc_len;
-                    game_hdr[in_pos] = (uint8_t)((encoded_len & 0xFF) ^ mask);
-                    game_hdr[in_pos + 1] = (uint8_t)(((encoded_len >> 8) & 0xFF) ^ mask);
+        while (offset + 8 <= udp_payload_len) {
+            if (sub_idx > 0) {
+                if (!session_tracker_decode_subpacket(udp_payload + offset, udp_payload_len - offset,
+                                                      ctx->xor_mask, ctx->permutation, 0, &sub_info)) {
                     break;
                 }
-
-                in_pos++;
-                if (idx != 0 && idx != 3) in_pos++;
             }
 
-            memcpy(udp_payload + game_hdr_len, new_enc_payload, new_enc_len);
+            size_t orig_sub_len = (size_t)sub_info.header_len + (size_t)sub_info.payload_len;
+            if (offset + orig_sub_len > udp_payload_len) break;
 
-            udp_payload[1] = session_tracker_calc_crc(udp_payload, new_udp_payload_len);
+            uint8_t mod_sub[9000];
+            size_t mod_sub_len = 0;
+            if (rebuild_subpacket_849(ctx, target_spread_pct, udp_payload + offset, &sub_info,
+                                      mod_sub, sizeof(mod_sub), &mod_sub_len, stats)) {
+                if (!any_modified) {
+                    if (offset > sizeof(rebuilt_udp)) return 0;
+                    if (offset > 0) {
+                        memcpy(rebuilt_udp, udp_payload, offset);
+                    }
+                    rebuilt_len = offset;
+                    any_modified = 1;
+                }
+                if (rebuilt_len + mod_sub_len > sizeof(rebuilt_udp)) return 0;
+                memcpy(rebuilt_udp + rebuilt_len, mod_sub, mod_sub_len);
+                rebuilt_len += mod_sub_len;
+            } else if (any_modified) {
+                if (rebuilt_len + orig_sub_len > sizeof(rebuilt_udp)) return 0;
+                memcpy(rebuilt_udp + rebuilt_len, udp_payload + offset, orig_sub_len);
+                rebuilt_len += orig_sub_len;
+            }
 
-            uint16_t new_udp_len = (uint16_t)(8 + new_udp_payload_len);
+            offset += orig_sub_len;
+            sub_idx++;
+            if (!is_bundle) break;
+        }
+
+        if (any_modified) {
+            if (offset < udp_payload_len) {
+                size_t rem = udp_payload_len - offset;
+                if (rebuilt_len + rem > sizeof(rebuilt_udp)) return 0;
+                memcpy(rebuilt_udp + rebuilt_len, udp_payload + offset, rem);
+                rebuilt_len += rem;
+            }
+
+            size_t new_packet_len = ip_hdr_len + 8 + rebuilt_len;
+            if (new_packet_len > max_buf_len) return 0;
+
+            rebuilt_udp[1] = session_tracker_calc_crc(rebuilt_udp, rebuilt_len);
+            memcpy(udp_payload, rebuilt_udp, rebuilt_len);
+
+            uint16_t new_udp_len = (uint16_t)(8 + rebuilt_len);
             udp_hdr[4] = (uint8_t)(new_udp_len >> 8);
             udp_hdr[5] = (uint8_t)(new_udp_len & 0xFF);
 

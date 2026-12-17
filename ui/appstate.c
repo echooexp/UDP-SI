@@ -55,6 +55,7 @@ void app_state_init(app_state_t *state)
 
     state->target_region = 0;
     state->spread_pct    = 96;
+    state->enabled       = true;
 
     session_tracker_init(&state->session);
 
@@ -70,6 +71,7 @@ void app_state_init(app_state_t *state)
             state->shm->target_spread_pct = 96;
             state->shm->target_region     = 0;
             state->shm->match_count       = 0;
+            state->shm->enabled           = 1;
         }
     }
 }

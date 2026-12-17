@@ -119,8 +119,13 @@ static void parse_endpoint(const char *endpoint, uint32_t *out_ip, uint16_t *out
     if (!endpoint || !out_ip || !out_port) return;
     *out_ip = 0;
     *out_port = 0;
+    const char *p = endpoint;
+    const char *scheme = strstr(p, "://");
+    if (scheme) p = scheme + 3;
     char buf[64];
-    strncpy_s(buf, sizeof(buf), endpoint, _TRUNCATE);
+    strncpy_s(buf, sizeof(buf), p, _TRUNCATE);
+    char *slash = strchr(buf, '/');
+    if (slash) *slash = '\0';
     char *colon = strchr(buf, ':');
     if (!colon) return;
     *colon = '\0';
@@ -260,6 +265,37 @@ int session_tracker_add_candidate(session_context_t *ctx, const char *key_hex, c
     return session_tracker_add_candidate_endpoint(ctx, key_hex, perm, NULL, 0, 0);
 }
 
+static int register_session_triple(session_context_t *ctx,
+                                   const uint8_t *key_data, size_t key_len,
+                                   const uint8_t *perm_data, size_t perm_len,
+                                   const uint8_t *ep_data, size_t ep_len,
+                                   int set_primary) {
+    if (!key_data || !is_hex32(key_data, key_len)) return 0;
+
+    char key_str[33];
+    memcpy(key_str, key_data, 32);
+    key_str[32] = '\0';
+
+    int perm[5] = {0, 2, 1, 4, 3};
+    if (perm_data) {
+        is_perm5(perm_data, perm_len, perm);
+    }
+
+    char endpoint_str[64] = {0};
+    uint32_t server_ip = 0;
+    uint16_t server_port = 0;
+    if (ep_data && ep_len > 0 && ep_len < sizeof(endpoint_str)) {
+        memcpy(endpoint_str, ep_data, ep_len);
+        endpoint_str[ep_len] = '\0';
+        parse_endpoint(endpoint_str, &server_ip, &server_port);
+    }
+
+    if (set_primary) {
+        return session_tracker_set_auth_key(ctx, key_str, perm, endpoint_str, server_ip, server_port);
+    }
+    return session_tracker_add_candidate_endpoint(ctx, key_str, perm, endpoint_str, server_ip, server_port);
+}
+
 static int parse_inner_session(session_context_t *ctx, const uint8_t *data, size_t len) {
     size_t pos = 0;
     const uint8_t *key_data = NULL;
@@ -268,6 +304,15 @@ static int parse_inner_session(session_context_t *ctx, const uint8_t *data, size
     size_t perm_len = 0;
     const uint8_t *endpoint_data = NULL;
     size_t endpoint_len = 0;
+
+    const uint8_t *proxy_key_data = NULL;
+    size_t proxy_key_len = 0;
+    const uint8_t *proxy_perm_data = NULL;
+    size_t proxy_perm_len = 0;
+    const uint8_t *proxy_endpoint_data = NULL;
+    size_t proxy_endpoint_len = 0;
+    const uint8_t *server_proxy_data = NULL;
+    size_t server_proxy_len = 0;
 
     while (pos < len) {
         uint64_t tag_val = pb_read_varint(data, len, &pos);
@@ -282,15 +327,27 @@ static int parse_inner_session(session_context_t *ctx, const uint8_t *data, size
             uint64_t str_len = pb_read_varint(data, len, &pos);
             if (pos + str_len > len) break;
 
-            if (field_num == 2 || field_num == 47) {
+            if (field_num == 2) {
                 endpoint_data = data + pos;
                 endpoint_len = (size_t)str_len;
-            } else if (field_num == 3 || field_num == 48) {
+            } else if (field_num == 3) {
                 key_data = data + pos;
                 key_len = (size_t)str_len;
-            } else if (field_num == 42 || field_num == 50) {
+            } else if (field_num == 42) {
                 perm_data = data + pos;
                 perm_len = (size_t)str_len;
+            } else if (field_num == 47) {
+                proxy_endpoint_data = data + pos;
+                proxy_endpoint_len = (size_t)str_len;
+            } else if (field_num == 48) {
+                proxy_key_data = data + pos;
+                proxy_key_len = (size_t)str_len;
+            } else if (field_num == 49) {
+                server_proxy_data = data + pos;
+                server_proxy_len = (size_t)str_len;
+            } else if (field_num == 50) {
+                proxy_perm_data = data + pos;
+                proxy_perm_len = (size_t)str_len;
             }
             pos += (size_t)str_len;
         } else if (wire_type == 1) {
@@ -302,28 +359,23 @@ static int parse_inner_session(session_context_t *ctx, const uint8_t *data, size
         }
     }
 
-    if (key_data && is_hex32(key_data, key_len)) {
-        char key_str[33];
-        memcpy(key_str, key_data, 32);
-        key_str[32] = '\0';
-
-        int perm[5] = {0, 2, 1, 4, 3};
-        if (perm_data && is_perm5(perm_data, perm_len, perm)) {
-        }
-
-        char endpoint_str[64] = {0};
-        uint32_t server_ip = 0;
-        uint16_t server_port = 0;
-        if (endpoint_data && endpoint_len < sizeof(endpoint_str)) {
-            memcpy(endpoint_str, endpoint_data, endpoint_len);
-            endpoint_str[endpoint_len] = '\0';
-            parse_endpoint(endpoint_str, &server_ip, &server_port);
-        }
-
-        return session_tracker_set_auth_key(ctx, key_str, perm, endpoint_str, server_ip, server_port);
+    int registered = 0;
+    if (proxy_key_data && is_hex32(proxy_key_data, proxy_key_len)) {
+        const uint8_t *ep = proxy_endpoint_data ? proxy_endpoint_data : server_proxy_data;
+        size_t ep_len = proxy_endpoint_data ? proxy_endpoint_len : server_proxy_len;
+        const uint8_t *pm = proxy_perm_data ? proxy_perm_data : perm_data;
+        size_t pm_len = proxy_perm_data ? proxy_perm_len : perm_len;
+        int is_primary = !(key_data && is_hex32(key_data, key_len));
+        registered += register_session_triple(ctx, proxy_key_data, proxy_key_len, pm, pm_len, ep, ep_len, is_primary);
     }
 
-    return 0;
+    if (key_data && is_hex32(key_data, key_len)) {
+        const uint8_t *ep = endpoint_data ? endpoint_data : server_proxy_data;
+        size_t ep_len = endpoint_data ? endpoint_len : server_proxy_len;
+        registered += register_session_triple(ctx, key_data, key_len, perm_data, perm_len, ep, ep_len, 1);
+    }
+
+    return registered;
 }
 
 int session_tracker_feed_tcp(session_context_t *ctx, const uint8_t *data, size_t len) {
@@ -407,8 +459,9 @@ int session_tracker_feed_tcp(session_context_t *ctx, const uint8_t *data, size_t
 
         if (payload && payload_len > 0) {
             if ((cmd == 3 && (subcmd == 5 || subcmd == 69)) || (cmd == 14 && subcmd == 16)) {
-                if (parse_inner_session(ctx, payload, payload_len)) {
-                    keys_found++;
+                int added = parse_inner_session(ctx, payload, payload_len);
+                if (added > 0) {
+                    keys_found += added;
                 }
             }
         }
@@ -448,13 +501,18 @@ int session_tracker_feed_tcp(session_context_t *ctx, const uint8_t *data, size_t
     return keys_found;
 }
 
-static int try_decode_header(const uint8_t *data, size_t len, uint8_t mask, const int perm[5],
-                             udp_packet_info_t *out_info) {
+int session_tracker_decode_subpacket(const uint8_t *data, size_t len, uint8_t mask, const int perm[5],
+                                     int is_first_in_datagram, udp_packet_info_t *out_info) {
+    if (!data || len < 8 || !perm || !out_info) return 0;
+
     uint8_t lead = data[0];
+    if (lead < 90 || lead > 110) return 0;
+
     int base_hdr_len = (lead < 100) ? 10 : 8;
     if (len < (size_t)base_hdr_len) return 0;
 
     size_t in_pos = 2;
+    int f_sendopt = -1;
     int f_cmd = -1;
     int f_flags = -1;
     int f_payload_len = -1;
@@ -473,7 +531,9 @@ static int try_decode_header(const uint8_t *data, size_t len, uint8_t mask, cons
             val |= ((uint32_t)(data[in_pos++] ^ mask)) << 8;
         }
 
-        if (idx == 1) {
+        if (idx == 0) {
+            f_sendopt = (int)val;
+        } else if (idx == 1) {
             f_cmd = (int)val;
         } else if (idx == 3) {
             f_flags = (int)val;
@@ -483,8 +543,7 @@ static int try_decode_header(const uint8_t *data, size_t len, uint8_t mask, cons
     }
 
     if (f_cmd < 0 || f_flags < 0 || f_payload_len < 0) return 0;
-    if (f_flags > 7) return 0;
-    if ((f_flags & 2) != 0) return 0;
+    if (f_flags > 31) return 0;
 
     int total_hdr_len = base_hdr_len;
     if ((f_flags & 4) != 0) {
@@ -494,16 +553,20 @@ static int try_decode_header(const uint8_t *data, size_t len, uint8_t mask, cons
         total_hdr_len = (int)(base_hdr_len + 3 + ext_extra);
     }
 
-    if ((size_t)total_hdr_len > len) return 0;
-
-    if (f_payload_len != (int)(len - (size_t)total_hdr_len)) return 0;
-    if (f_payload_len > 4096) return 0;
-
-    uint8_t calculated_crc = session_tracker_calc_crc(data, len);
-    if (calculated_crc != data[1]) {
+    if ((size_t)total_hdr_len + (size_t)f_payload_len > len) return 0;
+    if (is_first_in_datagram && (f_flags & 8) == 0 && f_payload_len != (int)(len - (size_t)total_hdr_len)) {
         return 0;
     }
+    if (f_payload_len > 8192) return 0;
 
+    if (is_first_in_datagram) {
+        uint8_t calculated_crc = session_tracker_calc_crc(data, len);
+        if (calculated_crc != data[1]) {
+            return 0;
+        }
+    }
+
+    memset(out_info, 0, sizeof(*out_info));
     out_info->is_game_packet = 1;
     out_info->is_extended = (base_hdr_len == 10);
     out_info->header_len = total_hdr_len;
@@ -511,8 +574,14 @@ static int try_decode_header(const uint8_t *data, size_t len, uint8_t mask, cons
     out_info->flags = (uint32_t)f_flags;
     out_info->payload_len = (uint32_t)f_payload_len;
     out_info->crc = data[1];
+    out_info->send_option = (f_sendopt >= 0) ? (uint8_t)(f_sendopt & 0xFF) : 0;
 
     return 1;
+}
+
+static int try_decode_header(const uint8_t *data, size_t len, uint8_t mask, const int perm[5],
+                             udp_packet_info_t *out_info) {
+    return session_tracker_decode_subpacket(data, len, mask, perm, 1, out_info);
 }
 
 int session_tracker_inspect_udp_endpoint(session_context_t *ctx, const uint8_t *data, size_t len,

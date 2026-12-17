@@ -2,7 +2,11 @@
 
 Pure network-based UDP packet interceptor and modifier. It operates entirely at the network layer without touching process memory.
 
-> **Note:** This only works for some weapons. I don't have time to upgrade it—feel free to do it yourself. If I have time, I will.
+> **OB56 Update Note (`2.136.1`):**
+> Upgraded for OB56 and **now works for all weapons (`766` `WeaponTable` profiles)** instead of only the first `17`:
+> - **All `766` Weapons & OB56 Table Schema**: Rebuilt weapon tables for OB56's `146`-column `WeaponTable` layout (`default_absorb_height` shifted from col `50` to col `53`, all `17` primary + `749` secondary profiles), fixed overwrite `config_type = 0`, and enabled `ac_known()` across all `766` IDs.
+> - **OB56 Crypto & Packet Framing**: Added the `XorEncrypt`/`XorDecrypt` cipher (`flags & 16`) alongside `TEA-CBC` (`flags & 1`), `BUNDLE` (`flags & 8`) multi-subpacket `cmd == 849` editing, `flags` range `0..31`, `CRC7`, and `8192`-byte buffer support.
+> - **Session & Engine Stability**: Added Direct + Proxy (`MatchmakingSussNtf`) key discovery, non-blocking TCP key sniffing (`WINDIVERT_FLAG_SNIFF`), pinned per-endpoint slots (`MAX_INJ_SLOTS = 4`), `BYEBYE` cancellation, and single-thread paced injection (`1` pkt/`2 ms`, max `16`/tick) for clean match exits (**Go Back**).
 
 ## Credits
 

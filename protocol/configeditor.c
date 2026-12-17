@@ -21,7 +21,7 @@ static int parse_decimal(const uint8_t *p, size_t len, uint32_t *out_val) {
 int config_editor_edit(const uint8_t *in_buf, size_t in_len, int spread_pct,
                        uint8_t *out_buf, size_t max_out, size_t *out_len,
                        config_editor_stats_t *out_stats) {
-    if (!in_buf || in_len < 1 || in_len > 4096 || !out_buf || !out_len) {
+    if (!in_buf || in_len < 1 || in_len > 8192 || !out_buf || !out_len) {
         return -1;
     }
 
@@ -83,7 +83,7 @@ int config_editor_edit(const uint8_t *in_buf, size_t in_len, int spread_pct,
 
             const uint8_t *col_str = in_buf + in_pos;
 
-            if (c == 0 && (col_count == 137 || col_count == 138)) {
+            if (c == 0 && col_count == OB56_WEAPON_COLS) {
                 uint32_t wid = 0;
                 if (parse_decimal(col_str, str_len, &wid)) {
                     if (ac_known(wid)) {
@@ -92,7 +92,7 @@ int config_editor_edit(const uint8_t *in_buf, size_t in_len, int spread_pct,
                 }
             }
 
-            if (c == 50 && match_weapon) {
+            if (c == OB56_ABSORB_HEIGHT_COL && match_weapon) {
                 if (str_len == spread_len && memcmp(col_str, spread_str, spread_len) == 0) {
                     out_pos += leb128_write_u32(out_buf + out_pos, (uint32_t)raw_len);
                     if (str_len > 0) {
